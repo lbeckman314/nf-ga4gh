@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+>
+> This repo is for dev/demo purposes only!
+>
+> Use [**nextflow-io/nf-ga4gh**](https://github.com/nextflow-io/nf-ga4gh) as the source of truth (in prod and elsewhere)
+
 # GA4GH plugin for Nextflow
  
 ## Summary
