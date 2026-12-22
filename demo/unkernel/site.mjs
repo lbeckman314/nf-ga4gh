@@ -6,10 +6,10 @@
 import { fetchDistro } from "unkernel";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { zstdCompressSync, zstdDecompressSync, constants as zc } from "node:zlib";
+import { zstdCompress, zstdDecompressSync, constants as zc } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { values: args } = parseArgs({ options: { out: { type: "string", default: join(here, "out") } } });
@@ -26,6 +26,7 @@ await mkdir(join(site, "xterm"), { recursive: true });
 await cp(join(here, "web"), site, { recursive: true });
 await cp(join(here, "architecture.svg"), join(site, "architecture.svg")); // for the About dialog
 await cp(join(mods, "unkernel/dist"), join(site, "unkernel"), { recursive: true });
+await patchUnkernel();
 await cp(join(mods, "@xterm/xterm/lib/xterm.mjs"), join(site, "xterm/xterm.mjs"));
 await cp(join(mods, "@xterm/xterm/css/xterm.css"), join(site, "xterm/xterm.css"));
 await cp(join(mods, "@xterm/addon-fit/lib/addon-fit.mjs"), join(site, "xterm/addon-fit.mjs"));
@@ -46,19 +47,53 @@ const raw = zstdDecompressSync(await readFile(join(out, "demo.snap.zst")));
 // decompresses each one in a worker as soon as it arrives, while the rest
 // download. Browsers have no zstd decoder of their own (gzip would be 18%
 // bigger), so the page brings one: fzstd, 24 KB of JavaScript.
-const partBytes = 48 * 2 ** 20;
-const snapshotParts = [];
-let compressedBytes = 0;
-for (let at = 0, i = 0; at < raw.length; at += partBytes, i++) {
+// Each part is whole records of the snapshot (see snapshotFrom in web/main.js),
+// after the header in the first one.
+const RECORD = 4 + 65536;
+const partBytes = 256 * RECORD; // 16 MiB
+const header = 12 + raw.readUInt32LE(8);
+const start = header + JSON.parse(raw.subarray(12, header)).inputBytes;
+const cuts = [0];
+for (let at = start + partBytes; at < raw.length; at += partBytes) cuts.push(at);
+const snapshotParts = await Promise.all(cuts.map(async (offset, i) => {
   const file = `demo.snap.${String(i).padStart(3, "0")}.zst`;
-  const slice = raw.subarray(at, at + partBytes);
-  const zst = zstdCompressSync(slice, { params: { [zc.ZSTD_c_compressionLevel]: 19 } });
+  const slice = raw.subarray(offset, cuts[i + 1]);
+  const zst = await promisify(zstdCompress)(slice, { params: { [zc.ZSTD_c_compressionLevel]: 19 } });
   await writeFile(join(site, file), zst);
-  snapshotParts.push({ file, offset: at, bytes: slice.length, size: zst.length });
-  compressedBytes += zst.length;
-}
+  return { file, offset, bytes: slice.length, size: zst.length };
+}));
+const compressedBytes = snapshotParts.reduce((sum, part) => sum + part.size, 0);
 await writeFile(join(site, "demo.json"), JSON.stringify({ ...info, snapshotParts, compressedBytes }, null, 2) + "\n");
 console.log(`site in ${site}`);
+
+// unkernel restores a snapshot from one buffer as big as the machine's memory,
+// next to the memory itself: twice over is more than a phone gives a page.
+// These let the page pass the snapshot in pieces (snapshot.memory.records),
+// which unkernel's worker copies into place one at a time, freeing each.
+// They fit the version package.json pins; one that no longer fits stops the
+// build here.
+async function patchUnkernel() {
+  const patch = async (file, find, replace) => {
+    const path = join(site, "unkernel", file);
+    const code = await readFile(path, "utf8");
+    if (code.split(find).length !== 2) throw new Error(`unkernel/${file} has changed: update patchUnkernel in site.mjs`);
+    await writeFile(path, code.replace(find, () => replace));
+  };
+  // the page gives the pieces to the worker, rather than copying them
+  await patch("_chunks/core.mjs",
+    "if (!(m.buffer instanceof ArrayBuffer)) return [sentSnapshot(s), []];",
+    "if (!(m.buffer instanceof ArrayBuffer)) return [sentSnapshot(s), (m.records ?? []).map((r) => r.buffer)];");
+  // the worker's restoreSnapshotMemory(memory, snapshot memory, end of what the
+  // kernel's module put there). The worker is in a string: no " or \ in here.
+  const restore = "function ms(e,t,n=e.byteLength){";
+  await patch("web.mjs", restore, restore + "if(t.records){" +
+    "e.fill(0,0,n);" +
+    "for(let r;r=t.records.shift();){" +
+    "const v=new DataView(r.buffer,r.byteOffset);" +
+    "for(let i=0;i<r.length;i+=65540)e.set(r.subarray(i+4,i+65540),v.getUint32(i,!0)*65536);" +
+    "r.buffer.transfer?.(0)}" +
+    "return}");
+}
 
 // The page's icons, from Tabler (MIT): one sprite the page uses with
 // <svg><use href="icons.svg#sun"/></svg>, so each icon takes the text colour,

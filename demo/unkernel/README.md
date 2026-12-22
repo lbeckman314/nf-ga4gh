@@ -310,7 +310,7 @@ cost the most. The build now:
 
 And the page downloads zstd, not gzip. Browsers can't decompress zstd
 themselves, so the page brings fzstd (24 KB of JavaScript). `site.mjs`
-compresses the snapshot in 48 MiB pieces, each a file of its own; the page
+compresses the snapshot in 16 MiB pieces, each a file of its own; the page
 downloads four at a time and decompresses each in a Web Worker as soon as it
 arrives, so decompressing overlaps the download. The workers are given
 all of their code as a blob, since WebKit (every browser on iPhones) blocks a
@@ -355,14 +355,14 @@ A phone's browser reloads a page that takes too much memory, on iPhones at
 somewhere around 1.5 GB, and this page took 2 GB: the snapshot as downloaded,
 unkernel's decoded copy, and the running machine. So:
 
-- The page decodes each part of the snapshot as it arrives
-  (`snapshotReader` in `web/main.js`) and frees it, and never holds the whole
-  download. This relies on the layout of unkernel's snapshots, so check it
-  when upgrading unkernel.
+- The snapshot stays in the 16 MiB pieces it was downloaded in
+  (`snapshotFrom` in `web/main.js`), and unkernel copies them into the
+  machine's memory one at a time, freeing each. unkernel itself takes a
+  snapshot only as one buffer, so `patchUnkernel` in `site.mjs` changes two
+  places in the site's copy of it. Both rely on the pinned version of
+  unkernel and the layout of its snapshots: the build stops if the patches
+  don't fit, and the page if the layout doesn't.
 - The machine has 1 GiB of memory rather than 2; it uses about 430 MB.
-  unkernel shares a snapshot of 2 GiB or more with its worker, and the
-  browser then kept it. A smaller one is handed over, and freed soon after
-  the machine starts.
 - The build leaves out Java's GUI code, and from Nextflow's jar the plugin
   registry's client and an XML parser that nothing uses (see `build.mjs`).
 - It compacts the guest's memory before the snapshot, which holds each 64 KiB
@@ -375,11 +375,10 @@ process):
 | --- | --- | --- |
 | Snapshot, raw | 546 MiB | 455 MiB |
 | Snapshot, zstd -19 (what the page downloads) | 95 MiB | 85 MiB |
-| The page's memory, at its peak | 2.0 GB | 1.3 GB |
+| The page's memory, at its peak | 2.0 GB | 0.8 GB |
 | The page's memory, after `hello.nf` | 1.4 GB | 0.8 GB |
 
-Most of the peak that remains is two copies of the snapshot, while unkernel
-copies it into the machine's memory.
+Most of what remains is the machine's own memory.
 
 ## Hosting the page
 
