@@ -1,6 +1,5 @@
-// Decompresses one zstd part of the snapshot for main.js.
-import { decompress } from "./fzstd.mjs";
-
+// Decompresses one zstd part of the snapshot for main.js, which puts
+// fzstd.mjs, and so its decompress, in front of this (see startUnzstd).
 onmessage = ({ data: { bytes, size } }) => {
   try {
     // without an output buffer: fzstd is several times faster that way

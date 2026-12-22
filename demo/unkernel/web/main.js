@@ -108,17 +108,48 @@ function snapshotReader(totalBytes) {
   };
 }
 
+// Starts workers that decompress zstd (unzstd.js). Each is given all of its
+// code at once, as a blob: WebKit (Safari, and every browser on iPhones)
+// blocks a worker's own imports where the page is cross-origin isolated by
+// its service worker. `run` resolves to the decompressed bytes, and rejects if
+// the worker failed, even before it was given anything to do.
+async function startUnzstd(count) {
+  const code = await Promise.all(["fzstd.mjs", "unzstd.js"].map(async (file) => {
+    const res = await fetch(file);
+    if (!res.ok) throw new Error(`${file}: ${res.status} ${res.statusText}`);
+    return res.text();
+  }));
+  const url = URL.createObjectURL(new Blob([code.join("\n")], { type: "text/javascript" }));
+  return Array.from({ length: count }, () => {
+    const worker = new Worker(url, { type: "module" });
+    const failed = new Promise((_, reject) => {
+      worker.onerror = (e) => reject(new Error(`could not decompress the machine: ${e.message || "a worker did not start"}`));
+    });
+    failed.catch(() => {}); // reported by run
+    return {
+      run: (bytes, size) => Promise.race([failed, new Promise((resolve, reject) => {
+        worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data.out));
+        worker.postMessage({ bytes, size }, [bytes.buffer]);
+      })]),
+      stop: () => worker.terminate(),
+    };
+  });
+}
+
 // Download the snapshot's parts, a few at a time, and decompress each one in a
 // worker as soon as it arrives. Returns the snapshot, for createKernel.
 async function download(parts, label, { snapshotBytes, compressedBytes }) {
   const snapshot = snapshotReader(snapshotBytes);
-  const workers = Array.from({ length: Math.min(4, navigator.hardwareConcurrency || 1) },
-    () => new Worker(new URL("unzstd.js", import.meta.url), { type: "module" }));
+  const workers = await startUnzstd(Math.min(4, navigator.hardwareConcurrency || 1));
   let got = 0;
+  let unpacked = 0;
+  let over = false; // done or failed: what is still downloading says no more
   let next = 0;
   const show = () => {
+    if (over) return;
     progress(got / compressedBytes);
-    status(`${label}: ${mib(got)} of ${mib(compressedBytes)} MiB`);
+    status(got < compressedBytes ? `${label}: ${mib(got)} of ${mib(compressedBytes)} MiB`
+      : `Unpacking the machine: ${unpacked} of ${parts.length} parts`);
   };
   const fetchPart = async (part) => {
     const res = await fetch(part.file);
@@ -141,12 +172,11 @@ async function download(parts, label, { snapshotBytes, compressedBytes }) {
   let turn = 0;
   const unzstd = (part, bytes) => {
     const i = turn++ % workers.length;
-    const worker = workers[i];
-    queues[i] = queues[i].then(() => new Promise((resolve, reject) => {
-      worker.onmessage = ({ data }) => (data.error ? reject(new Error(`${part.file}: ${data.error}`)) : resolve(data.out));
-      worker.onerror = (e) => reject(new Error(`${part.file}: ${e.message}`));
-      worker.postMessage({ bytes, size: part.bytes }, [bytes.buffer]);
-    })).then((data) => snapshot.add(data, part.offset));
+    queues[i] = queues[i].then(() => workers[i].run(bytes, part.bytes)).then((data) => {
+      snapshot.add(data, part.offset);
+      unpacked++;
+      show();
+    });
     return queues[i];
   };
   // Four parts download at once; each is decompressed while the next ones download.
@@ -161,7 +191,8 @@ async function download(parts, label, { snapshotBytes, compressedBytes }) {
   try {
     await Promise.all([lane(), lane(), lane(), lane()]);
   } finally {
-    workers.forEach((w) => w.terminate());
+    over = true;
+    workers.forEach((w) => w.stop());
   }
   return snapshot.finish();
 }

@@ -312,7 +312,9 @@ And the page downloads zstd, not gzip. Browsers can't decompress zstd
 themselves, so the page brings fzstd (24 KB of JavaScript). `site.mjs`
 compresses the snapshot in 48 MiB pieces, each a file of its own; the page
 downloads four at a time and decompresses each in a Web Worker as soon as it
-arrives, so decompressing overlaps the download. (fzstd's streaming decoder
+arrives, so decompressing overlaps the download. The workers are given
+all of their code as a blob, since WebKit (every browser on iPhones) blocks a
+worker's own imports on a page isolated by a service worker. (fzstd's streaming decoder
 was three times slower, and so was giving it an output buffer.)
 
 Measured on 19 December 2026, as above; "page ready" is headless Chromium
