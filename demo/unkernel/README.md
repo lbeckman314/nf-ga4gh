@@ -117,8 +117,15 @@ service worker, `web/sw.js`, answers the dashboard's paths (`/tasks`,
 `vm.fetch`, so the dashboard still loads nothing from elsewhere: the worker
 drops its Google Fonts links. The page reloads the dashboard when a task
 changes state, since the dashboard does not refresh itself. Where service
-workers are not available (Firefox in a private window, for one), or the page
-is not at the root of its site, a table of `GET /v1/tasks` stands in.
+workers are not available (Firefox in a private window, for one), a table of
+`GET /v1/tasks` stands in.
+
+Funnel's dashboard expects to be at the root of its site. Where the page is
+under a path, such as `/nf-ga4gh/` on GitHub Pages, the dashboard opens at
+`/nf-ga4gh/tasks`, and the worker adds a short script to it that hides the
+`/nf-ga4gh` from the dashboard's router (`underBase` in `web/sw.js`).
+Reloading, Back and Forward work there, but a task's link opened in a new tab
+(a middle click, say) leaves out the path and doesn't.
 
 `build.mjs`, `run.mjs` and `site.mjs` take `--out DIR`, so variants can sit
 side by side, for example `node build.mjs --cpus 1 --out out-1cpu`.
@@ -343,13 +350,10 @@ tables was that coarser check.
 ## Hosting the page
 
 The page is static: `out/site` can go on any static host, with no server of
-its own. Everything runs in the visitor's tab. The host must support three
-things:
+its own, at the root of a domain or under a path such as GitHub Pages'
+`user.github.io/repo/`. Everything runs in the visitor's tab. These matter
+when choosing a host:
 
-- **The root of its origin, for the dashboard.** Funnel's dashboard asks for
-  `/static/…` and `/v1/…`, so the page must be at `/`, as on its own domain
-  or subdomain, not under a path such as GitHub Pages' `user.github.io/repo/`.
-  Elsewhere the table of tasks stands in for it.
 - **Cross-origin isolation, for several CPUs.** A machine with several
   CPUs runs them in Web Workers. That needs the
   `Cross-Origin-Opener-Policy: same-origin` and
@@ -385,10 +389,8 @@ about 20 minutes: it gathers the assets, builds the machine, checks that
 **Settings → Pages → Source** to **GitHub Actions**. It can also be run by
 hand from the Actions tab.
 
-The site is then at `https://nextflow-io.github.io/nf-ga4gh/`. Under that
-path, the table of tasks stands in for Funnel's dashboard (see above). A
-custom domain, set in the same settings with a CNAME record at its DNS
-provider, serves the page at the root of its origin, dashboard included.
+The site is then at `https://nextflow-io.github.io/nf-ga4gh/`, or at a custom
+domain set in the same settings, with a CNAME record at its DNS provider.
 GitHub Pages has a soft bandwidth limit of 100 GB a month, about 1,000
 visits; past that, a host such as Cloudflare Pages suits it better.
 

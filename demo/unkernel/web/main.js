@@ -365,8 +365,7 @@ function toast(text, seconds = 6) {
 // dashboard's requests here, and this page fetches them from Funnel in the VM.
 // The worker starts while the machine downloads; the frame opens once the
 // machine is running (startDashboard). Where there are no service workers
-// (Firefox in a private window, for one), or the page is not at the root of its
-// site, a table of tasks stands in.
+// (Firefox in a private window, for one), a table of tasks stands in.
 let machineStarted;
 const machine = new Promise((resolve) => (machineStarted = resolve));
 
@@ -401,8 +400,7 @@ function reloadForIsolation(worker) {
 }
 
 async function setUpDashboard(worker) {
-  // the dashboard asks for /static/… and /v1/…: the page must be at the root
-  if (!(await worker) || new URL("sw.js", location.href).pathname !== "/sw.js") return false;
+  if (!(await worker)) return false;
   navigator.serviceWorker.addEventListener("message", async (event) => {
     if (event.data?.type !== "funnel-fetch") return;
     const { path, method, headers, body } = event.data;
@@ -427,7 +425,7 @@ async function startDashboard(ready) {
     return null;
   }
   const frame = $("dashboard");
-  frame.src = "/tasks";
+  frame.src = "tasks"; // beside this page, in the worker's scope
   $("dashboard-wait").hidden = true;
   $("dashboard-tab").hidden = false;
   return frame;
