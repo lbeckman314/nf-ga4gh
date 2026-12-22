@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>nf-ga4gh in your browser</title>
   <meta name="description" content="Nextflow, the nf-ga4gh plugin and a GA4GH TES server, running in your browser.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -13,6 +13,7 @@
     // one picked, else dark) and whether the dashboard panel is hidden
     document.documentElement.dataset.theme =
       (new URLSearchParams(location.search).get("theme") || localStorage.getItem("theme")) === "light" ? "light" : "dark";
+    document.documentElement.dataset.view = "terminal"; // on phones, which show one view at a time
     if (localStorage.getItem("panel") === "hidden") document.documentElement.dataset.panel = "hidden";
   </script>
 </head>
@@ -22,7 +23,7 @@
       <!-- the controls, over the top of the terminal -->
       <header class="bar">
         <h1>nf-ga4gh <span>in your browser</span></h1>
-        <div class="actions">
+        <div class="actions commands">
           <button id="run-hello" class="primary" type="button" disabled title="Type nextflow run hello.nf">
             <svg class="icon" aria-hidden="true"><use href="icons.svg#player-play"/></svg><span class="label">Run hello.nf</span></button>
           <button id="show-hello" type="button" disabled title="Type cat hello.nf">
@@ -33,7 +34,9 @@
             <svg class="icon" aria-hidden="true"><use href="icons.svg#list-details"/></svg><span class="label">List TES tasks</span></button>
           <button id="stop" type="button" disabled title="Stop the running command (Ctrl-C)">
             <svg class="icon" aria-hidden="true"><use href="icons.svg#player-stop"/></svg><span class="label">Stop</span></button>
-          <span class="sep" aria-hidden="true"></span>
+        </div>
+        <span class="sep" aria-hidden="true"></span>
+        <div class="actions tools">
           <button id="about-open" class="icon-only" type="button" aria-label="About this demo" title="About this demo">
             <svg class="icon" aria-hidden="true"><use href="icons.svg#info-circle"/></svg></button>
           <button id="font-smaller" class="icon-only" type="button" aria-label="Smaller terminal text" title="Smaller terminal text">
@@ -54,8 +57,21 @@
       <div id="loading">
         <div id="status" aria-live="polite">
           <p id="status-text">Checking your browser…</p>
-          <progress id="progress" max="1" value="0" hidden></progress>
+          <progress id="progress" max="1" value="0" hidden aria-label="Download"></progress>
+          <button id="try-again" class="primary" type="button" hidden>Try again</button>
         </div>
+      </div>
+
+      <!-- on touch screens, over the keyboard: the keys it doesn't have -->
+      <div id="keys" role="toolbar" aria-label="Terminal keys">
+        <button type="button" data-key="esc">Esc</button>
+        <button type="button" data-key="tab">Tab</button>
+        <button type="button" data-key="ctrl" aria-pressed="false">Ctrl</button>
+        <button type="button" data-key="left" aria-label="Left">←</button>
+        <button type="button" data-key="up" aria-label="Up">↑</button>
+        <button type="button" data-key="down" aria-label="Down">↓</button>
+        <button type="button" data-key="right" aria-label="Right">→</button>
+        <button type="button" data-key="done">Done</button>
       </div>
 
       <p id="toast" role="status" hidden></p>
@@ -99,7 +115,7 @@
           The files under <code>~/drs</code>, which <code>drs-lite</code>, a
           <a href="https://ga4gh.github.io/data-repository-service-schemas/" target="_blank" rel="noopener">GA4GH DRS</a>
           server, serves at <code>drs://localhost:5000/</code>. <code>drs.nf</code> reads one and publishes
-          another. Click one to fetch it over the DRS API.
+          another. Pick one to fetch it over the DRS API.
         </p>
         <table>
           <thead><tr><th scope="col">Object</th><th scope="col">Size</th><th scope="col">SHA-256</th></tr></thead>
@@ -107,6 +123,18 @@
         </table>
       </div>
     </aside>
+
+    <!-- on phones: one view at a time -->
+    <nav id="views" aria-label="Views">
+      <button type="button" data-view="terminal" aria-current="page">
+        <svg class="icon" aria-hidden="true"><use href="icons.svg#terminal-2"/></svg><span>Terminal</span></button>
+      <button type="button" data-view="tes">
+        <svg class="icon" aria-hidden="true"><use href="icons.svg#list-details"/></svg><span>TES tasks</span>
+        <span id="tes-badge" class="count" hidden></span></button>
+      <button type="button" data-view="drs">
+        <svg class="icon" aria-hidden="true"><use href="icons.svg#database"/></svg><span>DRS objects</span>
+        <span id="drs-badge" class="count" hidden></span></button>
+    </nav>
   </main>
 
   <!-- shown on load (unless turned off); closes with Esc, the ×, or a click outside it -->
@@ -122,6 +150,11 @@
         a TES server and a DRS server. Nothing you do here leaves the tab.
       </p>
 
+      <div id="about-load">
+        <p id="about-status" class="hint" aria-live="polite"></p>
+        <progress id="about-progress" max="1" value="0" hidden aria-label="Download"></progress>
+      </div>
+
       <h3>Start here</h3>
       <div class="starts">
         <button type="button" class="start" data-cmd="nextflow run hello.nf">
@@ -133,7 +166,8 @@
           <span><b>Run drs.nf</b><span class="hint">Reads a GA4GH DRS object and publishes a new one</span></span>
         </button>
       </div>
-      <p class="hint">Then watch the panel beside the terminal: its <b>TES tasks</b> and <b>DRS objects</b> tabs.</p>
+      <p class="hint">Then watch <span class="not-phone">the panel beside the terminal: its</span><span class="phone">the results in the</span>
+        <b>TES tasks</b> and <b>DRS objects</b> tabs.</p>
 
       <details>
         <summary>More to try</summary>
@@ -144,7 +178,7 @@
             a DRS object by hand.</li>
           <li><button type="button" class="cmd" data-cmd="vi hello.nf"><code>vi hello.nf</code></button>:
             change the workflow (<kbd>Esc</kbd> <code>:wq</code> saves and quits), then run it again.</li>
-          <li><button type="button" class="cmd" data-cmd="tmux"><code>tmux</code></button>:
+          <li class="not-phone"><button type="button" class="cmd" data-cmd="tmux"><code>tmux</code></button>:
             <kbd>Ctrl-b</kbd> <kbd>%</kbd> splits the terminal; <kbd>Ctrl-b</kbd> and an arrow key move between panes.</li>
         </ul>
         <p class="hint">A command runs as soon as the terminal is free. <code>exit</code> starts a new shell.</p>
@@ -179,7 +213,6 @@
         <span id="about-updated"></span>
       </p>
 
-      <p id="about-status" class="hint" aria-live="polite"></p>
       <div class="dialog-foot">
         <label><input type="checkbox" id="about-skip"> Don't show this when the page opens</label>
         <span class="hint">The <svg class="icon" aria-label="info"><use href="icons.svg#info-circle"/></svg> button opens it again.</span>

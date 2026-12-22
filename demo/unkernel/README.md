@@ -380,6 +380,23 @@ process):
 
 Most of what remains is the machine's own memory.
 
+## Phones
+
+Up to 760 px wide, the page shows one view at a time, with tabs along the
+bottom, and its commands in a row above them. On touch screens:
+
+- Only a tap on the terminal opens the keyboard; the buttons don't. A row of
+  keys that phones' keyboards lack (Esc, Tab, Ctrl, arrows) shows over it.
+- xterm.js 6 doesn't scroll by touch, so `setUpTouchScroll` does.
+- The dashboard loads when it is first looked at, which saves memory.
+
+A browser that runs out of memory reloads the page, and would do so again and
+again. So the page leaves a note in `localStorage` while the machine starts,
+and one that finds such a note asks before it downloads anything again.
+
+All browsers on iPhones use WebKit. WebKitGTK shows how it lays the page out,
+but (as of 2.52) lacks JSPI, so the machine itself needs a real iPhone.
+
 ## Hosting the page
 
 The page is static: `out/site` can go on any static host, with no server of

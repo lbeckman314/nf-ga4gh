@@ -5,17 +5,26 @@ import { FitAddon } from "./xterm/addon-fit.mjs";
 import { WebLinksAddon } from "./xterm/addon-web-links.mjs";
 
 const $ = (id) => document.getElementById(id);
+const root = document.documentElement;
+const phone = matchMedia("(max-width: 760px)"); // as in style.css: one view at a time
+const touch = matchMedia("(pointer: coarse)");
+
+// Focusing the terminal opens a touch screen's keyboard, over half of the
+// page, so there only a tap on the terminal does it.
+const focusTerminal = () => touch.matches || term?.focus();
 
 function status(text, { error = false } = {}) {
   $("status-text").textContent = text;
   $("status").classList.toggle("error", error);
   $("about-status").textContent = text; // the About dialog may be over it
+  $("about-load").classList.toggle("error", error);
 }
 
 function progress(fraction) {
-  const bar = $("progress");
-  bar.hidden = fraction == null;
-  if (fraction != null) bar.value = fraction;
+  for (const bar of [$("progress"), $("about-progress")]) {
+    bar.hidden = fraction == null;
+    if (fraction != null) bar.value = fraction;
+  }
 }
 
 const mib = (n) => (n / 2 ** 20).toFixed(0);
@@ -201,7 +210,6 @@ function setUpThemes() {
 
 // Hiding and resizing the dashboard panel; the page remembers both.
 function setUpPanel() {
-  const root = document.documentElement;
   const toggle = $("panel");
   const show = () => {
     const hidden = root.dataset.panel === "hidden";
@@ -214,6 +222,7 @@ function setUpPanel() {
     else delete root.dataset.panel;
     localStorage.setItem("panel", hidden ? "hidden" : "shown");
     show();
+    document.dispatchEvent(new Event("viewchange"));
   };
   show();
   toggle.onclick = () => set(root.dataset.panel !== "hidden");
@@ -259,7 +268,7 @@ function setUpPanel() {
   });
 }
 
-// The terminal's text size: 15 px to start with, 10 to 28 with the buttons
+// The terminal's text size: 15 px to start with (12 on phones), 8 to 28 with the buttons
 // (or ?font=N in the URL); the page remembers it.
 // The panel's two views: Funnel's TES tasks, and the DRS objects drs-lite serves.
 function setUpPanelTabs() {
@@ -273,6 +282,7 @@ function setUpPanelTabs() {
     }
     $("tasks").dataset.view = tab === tabs[1] ? "drs" : "tes";
     localStorage.setItem("panelTab", $("tasks").dataset.view);
+    document.dispatchEvent(new Event("viewchange"));
     if (focus) tab.focus();
   };
   for (const t of tabs) {
@@ -286,6 +296,137 @@ function setUpPanelTabs() {
     };
   }
   select(localStorage.getItem("panelTab") === "drs" ? tabs[1] : tabs[0]);
+}
+
+// Phones show one view at a time: the terminal, or either of the panel's.
+function setUpViews() {
+  const buttons = [...$("views").children];
+  showView = (view) => {
+    root.dataset.view = view;
+    for (const b of buttons) {
+      if (b.dataset.view === view) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    }
+    if (view === "terminal") document.dispatchEvent(new Event("viewchange"));
+    else $(`tab-${view}`).click();
+  };
+  for (const b of buttons) b.onclick = () => showView(b.dataset.view);
+  showView("terminal");
+}
+let showView;
+
+// Whether Funnel's tasks are on the screen.
+const tasksShown = () => $("tasks").dataset.view === "tes" &&
+  (phone.matches ? root.dataset.view === "tes" : root.dataset.panel !== "hidden");
+
+// A touch screen's keyboard: the page takes the height it leaves, and a row
+// of keys that it doesn't have shows over it.
+let ctrl = false; // Ctrl was tapped: it goes with the next key
+function setCtrl(on) {
+  ctrl = on;
+  $("keys").querySelector("[data-key=ctrl]").setAttribute("aria-pressed", String(on));
+}
+
+function setUpKeyboard(send) {
+  const typing = () => {
+    const on = touch.matches && document.activeElement === term.textarea;
+    root.toggleAttribute("data-typing", on);
+    if (!on) setCtrl(false);
+  };
+  term.textarea.addEventListener("focus", typing);
+  term.textarea.addEventListener("blur", typing);
+
+  const visible = window.visualViewport;
+  const fitVisible = () => {
+    // not for a pinch zoom, which also makes the visible part smaller
+    const covered = visible.scale === 1 && window.innerHeight - visible.height > 100;
+    if (covered) root.style.setProperty("--visible", `${Math.round(visible.height)}px`);
+    else root.style.removeProperty("--visible");
+    if (covered) window.scrollTo(0, 0); // iPhones push the page up for the keyboard
+  };
+  visible?.addEventListener("resize", fitVisible);
+
+  const arrow = (letter) => (term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + letter;
+  const keys = {
+    esc: () => send("\x1b"),
+    tab: () => send("\t"),
+    ctrl: () => setCtrl(!ctrl),
+    up: () => send(arrow("A")),
+    down: () => send(arrow("B")),
+    right: () => send(arrow("C")),
+    left: () => send(arrow("D")),
+    done: () => term.blur(),
+  };
+  for (const button of $("keys").children) {
+    button.addEventListener("mousedown", (e) => e.preventDefault()); // the terminal keeps the keyboard
+    button.onclick = () => keys[button.dataset.key]();
+  }
+}
+
+// xterm.js doesn't scroll by touch: drag the terminal's text, or flick it.
+function setUpTouchScroll() {
+  const box = $("terminal");
+  let y = null; // where the finger was
+  let speed = 0; // pixels a millisecond
+  let when = 0;
+  let rest = 0; // pixels short of a whole line
+  let coasting = 0;
+  const scroll = (px) => {
+    const line = box.querySelector(".xterm-screen").clientHeight / term.rows;
+    rest += px;
+    const lines = Math.trunc(rest / line);
+    rest -= lines * line;
+    if (lines) term.scrollLines(lines);
+  };
+  box.addEventListener("touchstart", (e) => {
+    cancelAnimationFrame(coasting);
+    y = e.touches.length === 1 ? e.touches[0].clientY : null;
+    speed = rest = 0;
+    when = e.timeStamp;
+  }, { passive: true });
+  box.addEventListener("touchmove", (e) => {
+    if (y === null || e.touches.length !== 1) return;
+    const moved = y - e.touches[0].clientY;
+    y = e.touches[0].clientY;
+    speed = moved / Math.max(1, e.timeStamp - when);
+    when = e.timeStamp;
+    scroll(moved);
+  }, { passive: true });
+  box.addEventListener("touchend", (e) => {
+    y = null;
+    if (e.timeStamp - when > 60) return; // the finger had stopped
+    let last = performance.now();
+    const coast = (now) => {
+      scroll(speed * (now - last));
+      speed *= 0.997 ** (now - last);
+      last = now;
+      if (Math.abs(speed) > 0.05) coasting = requestAnimationFrame(coast);
+    };
+    coasting = requestAnimationFrame(coast);
+  });
+}
+
+// A browser that runs out of memory reloads the page, which would then start
+// the machine, and run out, again and again. So the page leaves a note while
+// it starts the machine, and takes it back once the machine is up or the page
+// is left the usual way; a page that finds one asks before trying again.
+const STARTING = "starting";
+function startedBadly() {
+  const at = Number(localStorage.getItem(STARTING));
+  localStorage.removeItem(STARTING);
+  return at > 0 && Date.now() - at < 10 * 60 * 1000;
+}
+const noteStarting = () => localStorage.setItem(STARTING, String(Date.now()));
+const noteStarted = () => localStorage.removeItem(STARTING);
+window.addEventListener("pagehide", noteStarted);
+
+async function askToTryAgain() {
+  status("The page closed while it was starting the machine, probably because the browser ran out of memory. " +
+    "Closing other tabs can help, or try another browser, or a computer.", { error: true });
+  const button = $("try-again");
+  button.hidden = false;
+  await new Promise((resolve) => (button.onclick = resolve));
+  button.hidden = true;
 }
 
 const human = (n) => n < 1024 ? `${n} B` : n < 2 ** 20 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 2 ** 20).toFixed(1)} MiB`;
@@ -320,12 +461,14 @@ function showDrsObjects(objects) {
     cell.textContent = sum.slice(0, 12);
     cell.title = sum;
   });
-  $("drs-count").textContent = objects.length;
-  $("drs-count").hidden = false;
+  for (const badge of [$("drs-count"), $("drs-badge")]) {
+    badge.textContent = objects.length;
+    badge.hidden = false;
+  }
   drsSeen = now;
 }
 
-const FONT = { default: 15, min: 10, max: 28 };
+const FONT = { default: phone.matches ? 12 : 15, min: 8, max: 28 };
 
 function fontSize() {
   const asked = Number(new URLSearchParams(location.search).get("font") || localStorage.getItem("fontSize"));
@@ -348,7 +491,7 @@ function setUpFontSize(fit) {
     else localStorage.setItem("fontSize", String(size));
     fit.fit(); // the same box holds more or fewer rows and columns now
     show();
-    term.focus();
+    focusTerminal();
   };
   $("font-smaller").onclick = () => change(-1);
   $("font-larger").onclick = () => change(+1);
@@ -364,6 +507,7 @@ let runCommand = null; // set once the terminal takes commands
 let pending = null;
 
 function run(command) {
+  showView("terminal");
   if (runCommand) runCommand(command);
   else {
     pending = command;
@@ -375,7 +519,7 @@ function setUpAbout() {
   const about = $("about");
   const skip = $("about-skip");
   $("about-open").onclick = () => about.showModal();
-  about.addEventListener("close", () => term?.focus());
+  about.addEventListener("close", focusTerminal);
   // the dialog element is only its backdrop and frame: its content is in .dialog-body
   about.addEventListener("click", (e) => {
     if (e.target === about) about.close();
@@ -407,7 +551,7 @@ function setUpAbout() {
     if (skip.checked) localStorage.setItem("about", "skip");
     else localStorage.removeItem("about");
   };
-  if (!skip.checked) about.showModal();
+  return () => skip.checked || about.showModal();
 }
 
 function toast(text, seconds = 6) {
@@ -485,18 +629,18 @@ async function startDashboard(ready) {
     $("tasks-table").hidden = false;
     return null;
   }
-  const frame = $("dashboard");
-  frame.src = "tasks"; // beside this page, in the worker's scope
-  $("dashboard-wait").hidden = true;
   $("dashboard-tab").hidden = false;
-  return frame;
+  return $("dashboard");
 }
 
 async function main() {
   setUpThemes();
   setUpPanel();
   setUpPanelTabs();
-  setUpAbout();
+  setUpViews();
+  const openAbout = setUpAbout();
+  const again = startedBadly();
+  if (!again) openAbout();
   const worker = startWorker();
   const dashboardReady = setUpDashboard(worker);
 
@@ -512,13 +656,27 @@ async function main() {
   term.open($("terminal"));
   fit.fit();
   setUpFontSize(fit);
+  setUpTouchScroll();
   // the terminal follows its box: the window, the splitter, the panel hidden or shown
   new ResizeObserver(() => fit.fit()).observe($("terminal"));
 
+  let pty = null;
+  let atPrompt = false;
+  const send = (data) => {
+    if (data.includes("\r")) setTimeout(busy, 300); // unless the prompt is back by then
+    if (ctrl && data.length === 1) {
+      data = String.fromCharCode(data.toUpperCase().charCodeAt(0) & 31);
+      setCtrl(false);
+    }
+    pty?.write(data);
+  };
+  const busy = () => root.toggleAttribute("data-busy", !atPrompt); // a command is running
+  setUpKeyboard(send);
+
   const support = await checkSupport().catch(() => null);
   if (support && support.ok === false) {
-    status(`This browser can't run the demo: ${support.reasons?.join("; ") ?? "missing features"}. ` +
-      "Try a recent Chrome, Edge or Firefox on a desktop.", { error: true });
+    status(`This browser can't run the demo (${support.problems?.join("; ") || "it is missing features"}). ` +
+      "Update it (on an iPhone or iPad, update iOS), or try Chrome, Edge or Firefox on a computer.", { error: true });
     return;
   }
 
@@ -534,6 +692,8 @@ async function main() {
     return;
   }
 
+  if (again) await askToTryAgain();
+  noteStarting();
   const t0 = performance.now();
   const snapshot = await download(info.snapshotParts, "Downloading the machine", info);
   status("Starting the machine…");
@@ -559,18 +719,16 @@ async function main() {
   machineStarted(vm);
 
   // The buttons and the About dialog's commands type into the shell, but only
-  // at its prompt: the shell drops what arrives just before its prompt, as it
-  // takes the terminal back. So watch the output for the prompt ("~ ⇒ ").
+  // at its prompt. So watch the output for the prompt ("~ ⇒ ").
   let prompted;
   const prompt = new Promise((resolve) => (prompted = resolve));
-  let atPrompt = false;
   let queued = null;
+  let echoed = null; // gets the output while `enter` types a command
   const plain = (text) => text.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b./g, "");
 
   // One shell at a time in the terminal. When it ends (`exit` or Ctrl-D),
   // a new one starts in its place: the machine, Funnel and the files stay
   // as they are. Shells that keep ending at once stop the loop.
-  let pty = null;
   let quickExits = 0;
   async function startShell() {
     const started = performance.now();
@@ -582,13 +740,15 @@ async function main() {
       write: (chunk) => {
         term.write(chunk);
         const text = plain(decoder.decode(chunk, { stream: true }));
+        if (echoed) return echoed(text);
         if (text) atPrompt = /⇒ $/.test(text);
         if (atPrompt) {
           prompted();
+          busy();
           if (queued) {
             const line = queued;
             queued = null;
-            setTimeout(() => type(line), 50);
+            type(line);
           }
         }
       },
@@ -627,13 +787,14 @@ async function main() {
     console.error(err);
     term.write(`\r\n\x1b[31mCould not start a new shell: ${err.message ?? err}. Reload the page to start again.\x1b[0m\r\n`);
   }
-  term.onData((data) => pty?.write(data));
+  term.onData(send);
   term.onResize(({ cols, rows }) => pty?.resize(cols, rows));
   await startShell();
 
   await Promise.race([prompt, new Promise((resolve) => setTimeout(resolve, 5000))]);
 
   // The machine is up: the terminal comes to life.
+  noteStarted();
   const seconds = ((performance.now() - t0) / 1000).toFixed(0);
   $("loading").hidden = true;
   $("terminal").classList.remove("waiting");
@@ -642,17 +803,38 @@ async function main() {
   for (const id of ["run-hello", "run-drs", "show-hello", "list-tasks", "stop"]) $(id).disabled = false;
   if (!pending) toast(`Ready in ${seconds} s. Try “Run hello.nf” or “Run drs.nf”.`);
   $("about-status").textContent = `The machine is ready (${seconds} s).`;
-  term.focus();
+  focusTerminal();
 
   function type(line) {
-    term.focus();
+    focusTerminal();
     if (!atPrompt) {
       queued = line;
       toast(`“${line}” will run when the current command finishes.`, 4);
       return;
     }
     atPrompt = false;
-    pty?.write(line + "\r");
+    $("toast").hidden = true;
+    enter(line);
+  }
+  // The shell drops some or all of what arrives as it takes the terminal back,
+  // around its prompt. So press Enter only once the whole line shows, and if
+  // it doesn't, clear it (Ctrl-U) and type it again.
+  async function enter(line) {
+    const bare = (text) => text.replace(/[\s\x00-\x1f]/g, ""); // however the terminal wraps it
+    for (let i = 0; i < 5; i++) {
+      let shown = "";
+      const whole = await new Promise((resolve) => {
+        setTimeout(() => resolve(false), 1000);
+        echoed = (text) => {
+          shown += bare(text);
+          if (shown.includes(bare(line))) resolve(true);
+        };
+        pty?.write((i ? "\x15" : "") + line);
+      });
+      if (whole) break;
+    }
+    echoed = null;
+    send("\r");
   }
   runCommand = type;
   if (pending) type(pending);
@@ -662,7 +844,7 @@ async function main() {
   $("list-tasks").onclick = () => type("curl -s 'localhost:8000/v1/tasks?view=MINIMAL' | jq");
   $("stop").onclick = () => {
     pty?.write("\x03"); // Ctrl-C
-    term.focus();
+    focusTerminal();
   };
 
   // The TES side: Funnel's dashboard, or a table of what it reports where the
@@ -670,20 +852,33 @@ async function main() {
   const dashboard = await startDashboard(dashboardReady);
   let seen = "";
   let reloaded = 0;
+  let current = ""; // the tasks and their states
+  // The dashboard loads when it is first looked at, and doesn't refresh
+  // itself: reload it when a task has changed, at most every 2 seconds.
+  const showDashboard = () => {
+    if (!dashboard || !tasksShown()) return;
+    if (!dashboard.src) {
+      dashboard.src = "tasks"; // beside this page, in the worker's scope
+      $("dashboard-wait").hidden = true;
+    } else if (current !== seen && Date.now() - reloaded > 2000) dashboard.contentWindow?.location.reload();
+    else return;
+    seen = current;
+    reloaded = Date.now();
+  };
+  document.addEventListener("viewchange", showDashboard);
+  showDashboard();
   const poll = async () => {
     try {
       const res = await vm.fetch("http://localhost:8000/v1/tasks?view=BASIC");
       if (res.ok) {
         const tasks = (await res.json()).tasks ?? [];
         showTasks(tasks);
-        // the dashboard doesn't refresh itself: reload it when a task changes,
-        // at most every 2 seconds
-        const now = tasks.map((t) => `${t.id}:${t.state}`).join();
-        if (dashboard && now !== seen && Date.now() - reloaded > 2000) {
-          seen = now;
-          reloaded = Date.now();
-          dashboard.contentWindow?.location.reload();
-        }
+        current = tasks.map((t) => `${t.id}:${t.state}`).join();
+        const badge = $("tes-badge");
+        badge.textContent = tasks.length;
+        badge.hidden = !tasks.length;
+        badge.classList.toggle("busy", tasks.some((t) => !t.state || /^(QUEUED|INITIALIZING|RUNNING|UNKNOWN)$/.test(t.state)));
+        showDashboard();
       }
     } catch {
       // Funnel is busy or restarting; try again on the next tick.
@@ -708,6 +903,7 @@ async function main() {
 
 main().catch((err) => {
   console.error(err);
+  noteStarted(); // it failed, but the browser didn't close the page
   status(`Something went wrong: ${err.message}`, { error: true });
   progress(null);
 });
