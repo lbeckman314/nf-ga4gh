@@ -420,21 +420,24 @@ function setUpTouchScroll() {
 }
 
 // A browser that runs out of memory reloads the page, which would then start
-// the machine, and run out, again and again. So the page leaves a note while
-// it starts the machine, and takes it back once the machine is up or the page
-// is left the usual way; a page that finds one asks before trying again.
-const STARTING = "starting";
-function startedBadly() {
-  const at = Number(localStorage.getItem(STARTING));
-  localStorage.removeItem(STARTING);
-  return at > 0 && Date.now() - at < 10 * 60 * 1000;
-}
-const noteStarting = () => localStorage.setItem(STARTING, String(Date.now()));
-const noteStarted = () => localStorage.removeItem(STARTING);
-window.addEventListener("pagehide", noteStarted);
+// the machine, and run out, again and again. So the page leaves a note of what
+// it is doing, while it starts the machine or a command runs, and takes it back
+// when that is done or the page is left the usual way. A page that finds a
+// note asks before trying again.
+const DOING = "doing";
+const note = (what) => localStorage.setItem(DOING, JSON.stringify({ what, at: Date.now() }));
+const clearNote = () => localStorage.removeItem(DOING);
+window.addEventListener("pagehide", clearNote);
 
-async function askToTryAgain() {
-  status("The page closed while it was starting the machine, probably because the browser ran out of memory. " +
+// What the page was doing when the browser closed it, if it did.
+function closedWhile() {
+  const { what, at } = JSON.parse(localStorage.getItem(DOING) ?? "{}");
+  clearNote();
+  return Date.now() - at < 10 * 60 * 1000 ? what : null;
+}
+
+async function askToTryAgain(what) {
+  status(`The browser closed the page while it was ${what}, probably because it ran out of memory. ` +
     "Closing other tabs can help, or try another browser, or a computer.", { error: true });
   const button = $("try-again");
   button.hidden = false;
@@ -666,8 +669,8 @@ async function main() {
   setUpPanelTabs();
   setUpViews();
   const openAbout = setUpAbout();
-  const again = startedBadly();
-  if (!again) openAbout();
+  const closed = closedWhile();
+  if (!closed) openAbout();
   const worker = startWorker();
   const dashboardReady = setUpDashboard(worker);
 
@@ -697,7 +700,11 @@ async function main() {
     }
     pty?.write(data);
   };
-  const busy = () => root.toggleAttribute("data-busy", !atPrompt); // a command is running
+  const busy = () => { // is a command running?
+    root.toggleAttribute("data-busy", !atPrompt);
+    if (atPrompt) clearNote();
+    else note("running a command");
+  };
   setUpKeyboard(send);
 
   const support = await checkSupport().catch(() => null);
@@ -721,8 +728,8 @@ async function main() {
     return;
   }
 
-  if (again) await askToTryAgain();
-  noteStarting();
+  if (closed) await askToTryAgain(closed);
+  note("starting the machine");
   const t0 = performance.now();
   const snapshot = await download(info.snapshotParts, "Downloading the machine", info);
   status("Starting the machine…");
@@ -743,6 +750,10 @@ async function main() {
     // page. Without isolation (one CPU), the kernel runs on this thread.
     worker: crossOriginIsolated,
     transferRestore: true,
+    // unkernel compiles the machine's busiest code to WebAssembly as it runs.
+    // That takes 70 MB while Nextflow runs, in WebKit, to save it 5% of the
+    // time: phones do without.
+    jit: !touch.matches,
     log: () => {},
   }).catch((err) => {
     throw new Error(`the machine did not start (${err.message})`, { cause: err });
@@ -825,7 +836,7 @@ async function main() {
   await Promise.race([prompt, new Promise((resolve) => setTimeout(resolve, 5000))]);
 
   // The machine is up: the terminal comes to life.
-  noteStarted();
+  clearNote();
   const seconds = ((performance.now() - t0) / 1000).toFixed(0);
   $("loading").hidden = true;
   $("terminal").classList.remove("waiting");
@@ -934,7 +945,7 @@ async function main() {
 
 main().catch((err) => {
   console.error(err);
-  noteStarted(); // it failed, but the browser didn't close the page
+  clearNote(); // it failed, but the browser didn't close the page
   status(`Something went wrong: ${err.message}`, { error: true });
   offerReload();
   progress(null);
