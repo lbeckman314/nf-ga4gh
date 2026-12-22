@@ -85,14 +85,21 @@ function snapshotReader(totalBytes) {
     }
   }
 
+  // Frees a part now (by moving its buffer to an empty one), rather than when
+  // the browser next collects garbage, which can be after the machine starts.
+  const free = (data) => data.buffer.transfer?.(0);
+
   return {
     add(data, offset) {
       if (offset === 0) {
         readHeader(data);
-        for (const part of early.splice(0)) addRecords(...part);
+        for (const part of early.splice(0)) this.add(...part);
       }
-      if (snapshot) addRecords(data, offset);
-      else early.push([data, offset]);
+      if (!snapshot) early.push([data, offset]);
+      else {
+        addRecords(data, offset);
+        free(data);
+      }
     },
     finish() {
       if (!snapshot || split.size) throw new Error("the snapshot is incomplete");

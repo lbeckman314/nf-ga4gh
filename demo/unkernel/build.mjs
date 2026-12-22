@@ -28,7 +28,7 @@ const { values: args } = parseArgs({
     assets: { type: "string", default: join(here, "assets") },
     out: { type: "string", default: join(here, "out") },
     cpus: { type: "string", default: "4" },
-    memory: { type: "string", default: "2048" },
+    memory: { type: "string", default: "1024" },
     ca: { type: "string" },
   },
 });

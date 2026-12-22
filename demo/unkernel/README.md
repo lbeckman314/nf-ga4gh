@@ -347,6 +347,38 @@ The browser figures are from a page test that now checks every 100 ms rather
 than every second; part of the gap between Node and the browser in earlier
 tables was that coarser check.
 
+## Using less memory
+
+A phone's browser reloads a page that takes too much memory, on iPhones at
+somewhere around 1.5 GB, and this page took 2 GB: the snapshot as downloaded,
+unkernel's decoded copy, and the running machine. So:
+
+- The page decodes each part of the snapshot as it arrives
+  (`snapshotReader` in `web/main.js`) and frees it, and never holds the whole
+  download. This relies on the layout of unkernel's snapshots, so check it
+  when upgrading unkernel.
+- The machine has 1 GiB of memory rather than 2; it uses about 430 MB.
+  unkernel shares a snapshot of 2 GiB or more with its worker, and the
+  browser then kept it. A smaller one is handed over, and freed soon after
+  the machine starts.
+- The build leaves out Java's GUI code, and from Nextflow's jar the plugin
+  registry's client and an XML parser that nothing uses (see `build.mjs`).
+- It compacts the guest's memory before the snapshot, which holds each 64 KiB
+  block with a page in use.
+
+Measured on 22 December 2026, in headless Chromium (the memory of the page's
+process):
+
+| | Before | Now |
+| --- | --- | --- |
+| Snapshot, raw | 546 MiB | 455 MiB |
+| Snapshot, zstd -19 (what the page downloads) | 95 MiB | 85 MiB |
+| The page's memory, at its peak | 2.0 GB | 1.3 GB |
+| The page's memory, after `hello.nf` | 1.4 GB | 0.8 GB |
+
+Most of the peak that remains is two copies of the snapshot, while unkernel
+copies it into the machine's memory.
+
 ## Hosting the page
 
 The page is static: `out/site` can go on any static host, with no server of
@@ -374,11 +406,11 @@ when choosing a host:
   | `nextflow run hello.nf` in Node | 40 s | 69 s |
   | The same in the browser | 44–48 s | 76 s |
 - **Range requests.** The Alpine image (4 MB) is read in pieces.
-- **The download size.** The snapshot is about 94 MiB, in zstd-compressed
+- **The download size.** The snapshot is about 85 MiB, in zstd-compressed
   parts of about 11 MB or less (GitHub refuses files over 100 MB). Serve the
   `.zst` files as they are, without a `Content-Encoding` header: the page
   decompresses them itself. Each visit downloads all of it, so mind the
-  host's bandwidth allowance: 1,000 visits are about 100 GB.
+  host's bandwidth allowance: 1,000 visits are about 90 GB.
 
 ### On GitHub Pages
 
