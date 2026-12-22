@@ -27,6 +27,20 @@ function progress(fraction) {
   }
 }
 
+// Fetches a file of the site and reads it, trying again if either fails.
+async function get(file, read) {
+  for (let tries = 1; ; tries++) {
+    try {
+      const res = await fetch(file);
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      return await read(res);
+    } catch (err) {
+      if (tries === 4) throw new Error(`could not download ${file} (${err.message})`);
+      await new Promise((resolve) => setTimeout(resolve, tries * 1000));
+    }
+  }
+}
+
 const mib = (n) => (n / 2 ** 20).toFixed(0);
 
 // The snapshot that createKernel restores, made from its parts as they arrive.
@@ -65,11 +79,7 @@ function snapshotFrom(parts) {
 // its service worker. `run` resolves to the decompressed bytes, and rejects if
 // the worker failed, even before it was given anything to do.
 async function startUnzstd(count) {
-  const code = await Promise.all(["fzstd.mjs", "unzstd.js"].map(async (file) => {
-    const res = await fetch(file);
-    if (!res.ok) throw new Error(`${file}: ${res.status} ${res.statusText}`);
-    return res.text();
-  }));
+  const code = await Promise.all(["fzstd.mjs", "unzstd.js"].map((file) => get(file, (res) => res.text())));
   const url = URL.createObjectURL(new Blob([code.join("\n")], { type: "text/javascript" }));
   return Array.from({ length: count }, () => {
     const worker = new Worker(url, { type: "module" });
@@ -102,22 +112,25 @@ async function download(parts, label, { compressedBytes }) {
     status(got < compressedBytes ? `${label}: ${mib(got)} of ${mib(compressedBytes)} MiB`
       : `Unpacking the machine: ${unpacked} of ${parts.length} parts`);
   };
-  const fetchPart = async (part) => {
-    const res = await fetch(part.file);
-    if (!res.ok) throw new Error(`${part.file}: ${res.status} ${res.statusText}`);
+  const fetchPart = (part) => get(part.file, async (res) => {
     const bytes = new Uint8Array(part.size);
     let at = 0;
-    for (const reader = res.body.getReader(); ;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes.set(value, at);
-      at += value.byteLength;
-      got += value.byteLength;
-      show();
+    try {
+      for (const reader = res.body.getReader(); ;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes.set(value, at);
+        at += value.byteLength;
+        got += value.byteLength;
+        show();
+      }
+      if (at !== part.size) throw new Error(`got ${at} of ${part.size} bytes`);
+    } catch (err) {
+      got -= at; // it starts again
+      throw err;
     }
-    if (at !== part.size) throw new Error(`${part.file}: got ${at} of ${part.size} bytes`);
     return bytes;
-  };
+  });
   // Each worker decompresses one part at a time, in the order they arrive.
   const queues = workers.map(() => Promise.resolve());
   let turn = 0;
@@ -581,7 +594,7 @@ async function startWorker() {
   if (!("serviceWorker" in navigator)) return false;
   try {
     await navigator.serviceWorker.register("sw.js");
-    const late = new Promise((_, fail) => setTimeout(() => fail(new Error("the service worker did not start")), 5000));
+    const late = new Promise((_, fail) => setTimeout(() => fail(new Error("the service worker did not start")), 10_000));
     await Promise.race([navigator.serviceWorker.ready, late]);
     return true;
   } catch (err) {
@@ -590,18 +603,32 @@ async function startWorker() {
   }
 }
 
-// Reloads the page once, the first time the worker runs, if the page isn't
-// cross-origin isolated yet: the worker adds the headers from then on.
-// Returns true if the page is reloading.
+// Reloads the page if it isn't cross-origin isolated: the worker adds the
+// headers once it runs, which it doesn't for a first visit or a forced reload.
+// Returns true if the page is reloading. Gives up after three times in half a
+// minute. That goes by the time, as an isolated page can't clear the list:
+// browsers give it a session storage of its own.
+const RELOADS = "isolationReloads";
 function reloadForIsolation(worker) {
-  if (crossOriginIsolated) {
-    sessionStorage.removeItem("isolationReload");
-    return false;
-  }
-  if (!worker || sessionStorage.getItem("isolationReload")) return false;
-  sessionStorage.setItem("isolationReload", "1");
+  if (crossOriginIsolated || !worker) return false;
+  const recent = JSON.parse(sessionStorage.getItem(RELOADS) ?? "[]").filter((at) => Date.now() - at < 30_000);
+  if (recent.length >= 3) return false;
+  sessionStorage.setItem(RELOADS, JSON.stringify([...recent, Date.now()]));
   location.reload();
   return true;
+}
+
+// Under an error: a button that starts the page afresh, its worker included.
+function offerReload() {
+  const button = $("try-again");
+  button.hidden = false;
+  button.onclick = async () => {
+    button.disabled = true;
+    sessionStorage.removeItem(RELOADS);
+    const workers = await navigator.serviceWorker?.getRegistrations().catch(() => []) ?? [];
+    await Promise.all(workers.map((w) => w.unregister().catch(() => {})));
+    location.reload();
+  };
 }
 
 async function setUpDashboard(worker) {
@@ -680,15 +707,17 @@ async function main() {
     return;
   }
 
-  const info = await (await fetch("demo.json")).json();
+  const info = await get("demo.json", (res) => res.json());
   showVersions(info);
   if (info.cpus > 1 && reloadForIsolation(await worker)) {
     status("Setting up the page…");
     return;
   }
   if (info.cpus > 1 && !crossOriginIsolated) {
-    status(`The machine's ${info.cpus} CPUs need this page to be cross-origin isolated: serve it with ` +
-      "the COOP and COEP headers, or allow its service worker (some browsers block them in private windows).", { error: true });
+    console.error("Not cross-origin isolated: serve the page with the COOP and COEP headers, or allow its service worker");
+    status("The page couldn't finish setting itself up. Try again, or if this is a private window, " +
+      "open the page in a normal one (the demo needs a service worker, which some browsers block there).", { error: true });
+    offerReload();
     return;
   }
 
@@ -715,6 +744,8 @@ async function main() {
     worker: crossOriginIsolated,
     transferRestore: true,
     log: () => {},
+  }).catch((err) => {
+    throw new Error(`the machine did not start (${err.message})`, { cause: err });
   });
   machineStarted(vm);
 
@@ -905,6 +936,7 @@ main().catch((err) => {
   console.error(err);
   noteStarted(); // it failed, but the browser didn't close the page
   status(`Something went wrong: ${err.message}`, { error: true });
+  offerReload();
   progress(null);
 });
 
