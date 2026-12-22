@@ -112,6 +112,13 @@ function underBase(base) {
     observer.disconnect();
     putOn();
   }).observe(document, { childList: true, subtree: true });
+  // The router's links say /tasks/…. It doesn't read them when clicked, but a
+  // link opened in a new tab, or copied, needs the base: add it just before.
+  const fixLink = (event) => {
+    const link = event.target.closest?.("a[href]");
+    if (link) link.href = under(link.href);
+  };
+  for (const type of ["pointerdown", "keydown", "contextmenu"]) addEventListener(type, fixLink, true);
   // this listener is the first, so it runs before the router's
   addEventListener("popstate", () => {
     takeOff();
