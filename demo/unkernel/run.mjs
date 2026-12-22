@@ -4,7 +4,7 @@
 //   node run.mjs [--out DIR] [command...]
 //   node run.mjs nextflow run hello.nf
 //   node run.mjs sh -c 'wget -qO- localhost:8000/v1/tasks'
-import { createKernel, fetchDistro, decodeSnapshot, directBackend } from "unkernel";
+import { createKernel, decodeSnapshot, directBackend } from "unkernel";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { zstdDecompressSync } from "node:zlib";
@@ -28,7 +28,7 @@ const secs = (t) => ((Date.now() - t) / 1000).toFixed(1) + " s";
 let t = Date.now();
 const snap = decodeSnapshot(zstdDecompressSync(await readFile(join(out, "demo.snap.zst"))));
 const vm = await createKernel({
-  distro: { kind: "file", path: await fetchDistro(info.distro), readOnly: true, sha256: info.distroSha256 },
+  distro: { kind: "file", path: join(out, "root.erofs"), readOnly: true, sha256: info.distroSha256 },
   memoryMiB: info.memoryMiB,
   cpus: info.cpus,
   restore: snap,

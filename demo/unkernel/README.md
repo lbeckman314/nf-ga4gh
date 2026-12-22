@@ -33,7 +33,7 @@ display and nf-ga4gh's logging, which can also happen on ordinary machines.
 | File | What it is |
 | --- | --- |
 | `fetch-assets.sh` | Gathers the inputs into `assets/`: Nextflow's jar, the nf-ga4gh plugin (built from this checkout), and a slim Funnel for linux/arm64 |
-| `build.mjs` | Builds the machine in unkernel, warms it up and saves `out/demo.snap.zst` and `out/demo.json` |
+| `build.mjs` | Builds the machine in unkernel, warms it up and saves `out/root.erofs` (its disk), `out/demo.snap.zst` and `out/demo.json` |
 | `versions.mjs` | Reads the Nextflow, Funnel and nf-ga4gh versions from `assets/`, and the commit being built, for the page's About dialog (`node versions.mjs` prints them) |
 | `run.mjs` | Restores the saved machine in Node, as a visitor's browser would, and runs a command in it (by default `nextflow run hello.nf`) |
 | `site.mjs` | Assembles the page into `out/site/`, with the snapshot in zstd-compressed parts |
@@ -61,7 +61,7 @@ temurin@21`) and fails with "Cannot find a Java installation … matching
 cd demo/unkernel
 npm ci &&
 ./fetch-assets.sh &&  # about 2 minutes, the first time
-node build.mjs &&     # about 9 minutes
+node build.mjs &&     # about 13 minutes
 node run.mjs &&       # restore and run hello.nf, a few seconds
 node site.mjs &&      # assemble the page in out/site, a minute or two
 node serve.mjs        # then open http://localhost:8080/
@@ -363,6 +363,14 @@ unkernel's decoded copy, and the running machine. So:
   unkernel and the layout of its snapshots: the build stops if the patches
   don't fit, and the page if the layout doesn't.
 - The machine has 1 GiB of memory rather than 2; it uses about 430 MB.
+- The machine's files (Java, Nextflow, Funnel) are on a disk of its own,
+  `root.erofs`, not in its memory: `build.mjs` installs them in one machine,
+  saves that one's files as an image, and starts a second one from it, which
+  is the one that is saved. The page reads the image as it needs it, with
+  Range requests: about 10 MiB for `hello.nf`. mkfs.erofs in Alpine can't
+  write zstd, so it is compressed with lz4.
+- On touch screens, unkernel's JIT is off. In JavaScriptCore it took 70 MB
+  while `hello.nf` ran, to save 5% of the time.
 - The build leaves out Java's GUI code, and from Nextflow's jar the plugin
   registry's client and an XML parser that nothing uses (see `build.mjs`).
 - It compacts the guest's memory before the snapshot, which holds each 64 KiB
@@ -373,12 +381,18 @@ process):
 
 | | Before | Now |
 | --- | --- | --- |
-| Snapshot, raw | 546 MiB | 455 MiB |
-| Snapshot, zstd -19 (what the page downloads) | 95 MiB | 85 MiB |
-| The page's memory, at its peak | 2.0 GB | 0.8 GB |
-| The page's memory, after `hello.nf` | 1.4 GB | 0.8 GB |
+| Snapshot, raw | 546 MiB | 298 MiB |
+| Snapshot, zstd -19 (what the page downloads) | 95 MiB | 51 MiB |
+| The page's memory, at its peak | 2.0 GB | 0.6–0.7 GB |
+| The page's memory, after `hello.nf` | 1.4 GB | 0.6 GB |
 
-Most of what remains is the machine's own memory.
+Most of what remains is the machine's own memory. Bun has JSPI, so it can run
+the machine in JavaScriptCore, the engine of the browsers on iPhones: there the
+machine takes 0.45 GB at its peak, while `hello.nf` runs (0.67 GB with the files
+in memory and the JIT on).
+
+The browser keeps the snapshot's parts (`openKept` in `web/main.js`), so only
+the first visit after a new build downloads them.
 
 ## Phones
 
@@ -423,12 +437,13 @@ when choosing a host:
   | Snapshot, zstd -19 | 100 MiB | 95 MiB |
   | `nextflow run hello.nf` in Node | 40 s | 69 s |
   | The same in the browser | 44–48 s | 76 s |
-- **Range requests.** The Alpine image (4 MB) is read in pieces.
-- **The download size.** The snapshot is about 85 MiB, in zstd-compressed
+- **Range requests.** The machine's disk, `root.*.erofs` (79 MiB), is read in
+  pieces.
+- **The download size.** The snapshot is about 51 MiB, in zstd-compressed
   parts of about 11 MB or less (GitHub refuses files over 100 MB). Serve the
   `.zst` files as they are, without a `Content-Encoding` header: the page
-  decompresses them itself. Each visit downloads all of it, so mind the
-  host's bandwidth allowance: 1,000 visits are about 90 GB.
+  decompresses them itself. A first visit downloads all of it, so mind the
+  host's bandwidth allowance: 1,000 first visits are about 65 GB.
 
 ### On GitHub Pages
 
@@ -441,9 +456,9 @@ hand from the Actions tab.
 
 The site is then at `https://nextflow-io.github.io/nf-ga4gh/`, or at a custom
 domain set in the same settings, with a CNAME record at its DNS provider.
-GitHub Pages has a soft bandwidth limit of 100 GB a month, about 1,000
-visits; past that, a host such as Cloudflare Pages suits it better.
+GitHub Pages has a soft bandwidth limit of 100 GB a month, about 1,500
+first visits; past that, a host such as Cloudflare Pages suits it better.
 
-A snapshot restores only with the same unkernel version, Alpine image, CPU
+A snapshot restores only with the same unkernel version, disk image, CPU
 count and memory size it was saved with. `demo.json` records them, so
 rebuild the snapshot after changing any of them.

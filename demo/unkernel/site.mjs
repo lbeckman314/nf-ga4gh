@@ -1,9 +1,9 @@
 // Assembles the browser demo into out/site: the page, unkernel, xterm.js,
-// the Alpine image and the saved machine, in zstd-compressed parts the page
+// the machine's disk and the saved machine, in zstd-compressed parts the page
 // decompresses as they arrive. Run build.mjs first.
 //
 //   node site.mjs [--out DIR]
-import { fetchDistro } from "unkernel";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { zstdCompress, zstdDecompressSync, constants as zc } from "node:zlib";
@@ -17,7 +17,7 @@ const out = resolve(args.out);
 const site = join(out, "site");
 const mods = join(here, "node_modules");
 
-if (!existsSync(join(out, "demo.json")) || !existsSync(join(out, "demo.snap.zst"))) {
+if (["demo.json", "demo.snap.zst", "root.erofs"].some((file) => !existsSync(join(out, file)))) {
   console.error(`No snapshot in ${out}. Run node build.mjs first (with the same --out).`);
   process.exit(1);
 }
@@ -41,7 +41,11 @@ await writeFile(join(site, "_headers"), `/*
 `);
 
 const info = JSON.parse(await readFile(join(out, "demo.json"), "utf8"));
-await cp(await fetchDistro(info.distro), join(site, `${info.distro}.erofs`));
+// The names have a hash of what is in the files: a browser that has kept some
+// of them from an older machine can't mix them with this one's.
+const hash = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 10);
+info.disk = `root.${info.distroSha256.slice(0, 10)}.erofs`;
+await cp(join(out, "root.erofs"), join(site, info.disk));
 const raw = zstdDecompressSync(await readFile(join(out, "demo.snap.zst")));
 // In parts, each a zstd frame of its own: the page fetches several at once and
 // decompresses each one in a worker as soon as it arrives, while the rest
@@ -56,9 +60,9 @@ const start = header + JSON.parse(raw.subarray(12, header)).inputBytes;
 const cuts = [0];
 for (let at = start + partBytes; at < raw.length; at += partBytes) cuts.push(at);
 const snapshotParts = await Promise.all(cuts.map(async (offset, i) => {
-  const file = `demo.snap.${String(i).padStart(3, "0")}.zst`;
   const slice = raw.subarray(offset, cuts[i + 1]);
   const zst = await promisify(zstdCompress)(slice, { params: { [zc.ZSTD_c_compressionLevel]: 19 } });
+  const file = `demo.snap.${String(i).padStart(3, "0")}.${hash(zst)}.zst`;
   await writeFile(join(site, file), zst);
   return { file, offset, bytes: slice.length, size: zst.length };
 }));

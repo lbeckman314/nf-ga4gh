@@ -7,7 +7,12 @@
 // hello.nf twice. Run ./fetch-assets.sh first. --ca adds a certificate
 // authority for package downloads behind a TLS-inspecting proxy.
 //
+// Two machines: the first installs everything and saves its files as a disk
+// image; the second starts from that, so that the files aren't in its memory,
+// and is the one that is warmed up and saved.
+//
 // Writes, in --out (default ./out):
+//   root.erofs      the machine's disk, which the page reads as it needs it
 //   demo.snap.zst   the saved machine, zstd-compressed (what a page would serve)
 //   demo.json       how to restore it: cpus, memory, unkernel version, sizes;
 //                   and what it runs, and the commit it was built from (versions.mjs)
@@ -55,18 +60,23 @@ if (args.ca) await copyFile(resolve(args.ca), join(stage, "extra-ca.crt"));
 
 const secs = (t) => ((Date.now() - t) / 1000).toFixed(1) + " s";
 const t0 = Date.now();
-// The snapshot records the distro image by its SHA-256, so it restores from
+let vm;
+let host;
+let distroSha256;
+// The snapshot records the machine's disk by its SHA-256, so it restores from
 // any copy of the image: a file here, a URL in the browser.
-const distroPath = await fetchDistro("alpine");
-const distroSha256 = createHash("sha256").update(await readFile(distroPath)).digest("hex");
-const vm = await createKernel({
-  distro: { kind: "file", path: distroPath, readOnly: true, sha256: distroSha256 },
-  net: directBackend(),
-  memoryMiB,
-  cpus,
-  log: () => {},
-});
-const host = await vm.mount("/host", nodeFs(stage));
+async function start(image, memory) {
+  distroSha256 = createHash("sha256").update(await readFile(image)).digest("hex");
+  vm = await createKernel({
+    distro: { kind: "file", path: image, readOnly: true, sha256: distroSha256 },
+    net: directBackend(),
+    memoryMiB: memory,
+    cpus,
+    log: () => {},
+  });
+  host = await vm.mount("/host", nodeFs(stage));
+}
+await start(await fetchDistro("alpine"), 2048); // room for the packages and what they are made into
 
 // Visitors get the guest's default account, `user`; the setup runs as root.
 async function sh(name, script, user = "root") {
@@ -88,7 +98,9 @@ apk add --no-cache bash curl jq tmux >/dev/null
 # Its classes, like Nextflow's, are stored uncompressed: the snapshot is
 # compressed as a whole, and zstd does far better on class files than on
 # what zip has already deflated (26 MiB of the page's download down to 13).
-apk add --no-cache --virtual .build openjdk21-jdk openjdk21-jmods binutils >/dev/null
+apk add --no-cache --virtual .build openjdk21-jdk openjdk21-jmods binutils erofs-utils >/dev/null
+# what makes the disk, below: out of the way, on a file system of its own
+mkdir -p /tmp/erofs && cp $(which mkfs.erofs) $(ldd $(which mkfs.erofs) | grep -o '/[^ ]*' | sort -u) /tmp/erofs/
 # Of java.desktop, Nextflow needs java.beans and little else. jlink wants a
 # class in each package the module exports, so keep the first of each package
 # of the GUI code (and SwingContainer, which java.beans looks for), and leave
@@ -147,6 +159,18 @@ install -d -o user -g user /home/user/drs /home/user/drs/inputs /home/user/drs/r
 install -o user -g user -m 644 /host/sequences.fa /home/user/drs/inputs/
 du -sh /usr/local/bin/funnel /usr/local/bin/drs-lite /opt/nextflow/home/plugins`);
 
+// The disk: this machine's files, compressed, in the format of the Alpine
+// image that it started from. Not what is mounted on them, such as /tmp.
+await sh("disk", `
+mkdir -p /tmp/root && mount --bind / /tmp/root
+cd /tmp/erofs && ./ld-musl-*.so.1 --library-path . ./mkfs.erofs --quiet -L kwroot -zlz4hc,level=9 -C65536 /host/root.erofs /tmp/root
+ls -la /host/root.erofs`);
+await host.unmount();
+await vm.stop?.();
+const image = join(out, "root.erofs");
+await copyFile(join(stage, "root.erofs"), image);
+await start(image, memoryMiB);
+
 await sh("funnel", `
 cd /opt/demo && (setsid funnel server run --config /opt/demo/funnel.yaml > /var/log/funnel.log 2>&1 &)
 for i in $(seq 1 60); do wget -q -O /dev/null http://localhost:8000/service-info 2>/dev/null && echo "Funnel is up" && exit 0; sleep 1; done
@@ -203,7 +227,7 @@ await writeFile(join(out, "demo.snap.zst"), zst);
 const mib = (n) => +(n / 2 ** 20).toFixed(1);
 const unkernelVersion = JSON.parse(await readFile(join(here, "node_modules/unkernel/package.json"), "utf8")).version;
 const info = {
-  distro: "alpine", distroSha256, cpus, memoryMiB, unkernel: unkernelVersion, ...installed,
+  distroSha256, cpus, memoryMiB, unkernel: unkernelVersion, ...installed,
   snapshotBytes: raw.length, snapshotMiB: mib(raw.length), zstdMiB: mib(zst.length),
   builtAt: new Date().toISOString(),
 };

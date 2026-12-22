@@ -99,20 +99,48 @@ async function startUnzstd(count) {
 
 // Download the snapshot's parts, a few at a time, and decompress each one in a
 // worker as soon as it arrives. Returns the snapshot, for createKernel.
-async function download(parts, label, { compressedBytes }) {
+//
+// The browser keeps the parts, compressed, so that the next visit needn't
+// download them. Their names have a hash of what is in them, so a part that is
+// kept is the right one; those of an older machine are deleted. Where the
+// browser won't keep them (it is full, or the window is private), the page
+// downloads them each time.
+const KEPT = "machine";
+async function openKept(parts) {
+  try {
+    const kept = await caches.open(KEPT);
+    const names = new Set(parts.map((part) => new URL(part.file, location.href).href));
+    for (const request of await kept.keys()) if (!names.has(request.url)) await kept.delete(request);
+    return kept;
+  } catch {
+    return null;
+  }
+}
+
+async function download(parts, { compressedBytes }) {
+  const kept = await openKept(parts);
   const decompressed = [];
   const workers = await startUnzstd(Math.min(4, navigator.hardwareConcurrency || 1));
   let got = 0;
+  let fetched = false; // whether any of it was not kept
   let unpacked = 0;
   let over = false; // done or failed: what is still downloading says no more
   let next = 0;
   const show = () => {
     if (over) return;
     progress(got / compressedBytes);
-    status(got < compressedBytes ? `${label}: ${mib(got)} of ${mib(compressedBytes)} MiB`
+    status(got < compressedBytes ? `${fetched ? "Downloading" : "Loading"} the machine: ${mib(got)} of ${mib(compressedBytes)} MiB`
       : `Unpacking the machine: ${unpacked} of ${parts.length} parts`);
   };
+  const keptPart = async (part) => {
+    const bytes = await kept?.match(part.file).then((res) => res?.arrayBuffer()).catch(() => null);
+    if (bytes?.byteLength !== part.size) return null;
+    got += part.size;
+    show();
+    return new Uint8Array(bytes);
+  };
   const fetchPart = (part) => get(part.file, async (res) => {
+    fetched = true;
     const bytes = new Uint8Array(part.size);
     let at = 0;
     try {
@@ -129,6 +157,7 @@ async function download(parts, label, { compressedBytes }) {
       got -= at; // it starts again
       throw err;
     }
+    await kept?.put(part.file, new Response(bytes)).catch(() => {});
     return bytes;
   });
   // Each worker decompresses one part at a time, in the order they arrive.
@@ -148,7 +177,7 @@ async function download(parts, label, { compressedBytes }) {
     const decoded = [];
     while (next < parts.length) {
       const part = parts[next++];
-      decoded.push(unzstd(part, await fetchPart(part)));
+      decoded.push(unzstd(part, (await keptPart(part)) ?? (await fetchPart(part))));
     }
     await Promise.all(decoded);
   };
@@ -621,13 +650,15 @@ function reloadForIsolation(worker) {
   return true;
 }
 
-// Under an error: a button that starts the page afresh, its worker included.
+// Under an error: a button that starts the page afresh, without what the
+// browser kept of it (its worker, and its download).
 function offerReload() {
   const button = $("try-again");
   button.hidden = false;
   button.onclick = async () => {
     button.disabled = true;
     sessionStorage.removeItem(RELOADS);
+    await globalThis.caches?.delete(KEPT).catch(() => {});
     const workers = await navigator.serviceWorker?.getRegistrations().catch(() => []) ?? [];
     await Promise.all(workers.map((w) => w.unregister().catch(() => {})));
     location.reload();
@@ -731,13 +762,13 @@ async function main() {
   if (closed) await askToTryAgain(closed);
   note("starting the machine");
   const t0 = performance.now();
-  const snapshot = await download(info.snapshotParts, "Downloading the machine", info);
+  const snapshot = await download(info.snapshotParts, info);
   status("Starting the machine…");
   progress(null);
   const vm = await createKernel({
     distro: {
       kind: "http",
-      url: new URL(`${info.distro}.erofs`, location.href).href,
+      url: new URL(info.disk, location.href).href,
       readOnly: true,
       sha256: info.distroSha256, // the snapshot knows the image by it
       ignoreValidator: true, // GitHub Pages' edge nodes disagree on ETags
