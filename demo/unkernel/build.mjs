@@ -89,14 +89,34 @@ apk add --no-cache bash curl jq tmux >/dev/null
 # compressed as a whole, and zstd does far better on class files than on
 # what zip has already deflated (26 MiB of the page's download down to 13).
 apk add --no-cache --virtual .build openjdk21-jdk openjdk21-jmods binutils >/dev/null
+# Of java.desktop, Nextflow needs java.beans and little else. jlink wants a
+# class in each package the module exports, so keep the first of each package
+# of the GUI code (and SwingContainer, which java.beans looks for), and leave
+# out the rest: 14 MiB of the guest's memory.
+gui='(javax/(swing|print|imageio|sound)|com/sun/(imageio|media|java|swing)|sun/(swing|print|font|java2d|awt/X11|awt/image))/'
+keep=$( (echo javax/swing/SwingContainer.class
+  /usr/lib/jvm/java-21-openjdk/bin/jmod list /usr/lib/jvm/java-21-openjdk/jmods/java.desktop.jmod |
+    sed -n 's#^classes/##p' | grep -E "^$gui" | grep '[.]class$' | grep -v '[$]') |
+  awk '{ p = $0; sub("/[^/]*$", "", p) } !seen[p]++ { printf "%s%s", s, $0; s = "|" }' | sed 's/[.]/[.]/g')
 /usr/lib/jvm/java-21-openjdk/bin/jlink \\
   --add-modules java.base,java.compiler,java.desktop,java.logging,java.management,java.naming,java.net.http,java.prefs,java.scripting,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.management,jdk.unsupported,jdk.zipfs \\
   --strip-debug --no-man-pages --no-header-files --generate-cds-archive \\
+  --exclude-resources "regex:/java.desktop/(?!($keep)\\$)$gui.*[.]class" \\
   --output /opt/jre >/dev/null
 # only for heaps over 32 GB
 rm /opt/jre/lib/server/classes_nocoops.jsa
-# Nextflow's jar, stored (33 MiB of download down to 18)
+# the GUI code's native libraries
+(cd /opt/jre/lib && rm -f libfontmanager.so libawt_xawt.so libmlib_image.so libsplashscreen.so libjsound.so libjavajpeg.so liblcms.so libjawt.so)
+# Nextflow's jar, stored (33 MiB of download down to 18), without what only
+# its plugin downloader uses (the registry's client, on Micronaut, Reactor and
+# Jackson), since the machine has no network, and without Woodstox, an XML
+# parser that nothing uses: 20 MiB of the guest's memory.
 mkdir -p /opt/nextflow /tmp/nfjar && cd /tmp/nfjar && /usr/lib/jvm/java-21-openjdk/bin/jar xf /host/nextflow.jar
+for d in . META-INF/versions/*; do
+  (cd $d && rm -rf io/seqera/npr io/micronaut reactor org/reactivestreams com/fasterxml/jackson com/ctc/wstx org/codehaus/stax2)
+done
+rm -rf META-INF/micronaut
+(cd META-INF/services && rm -f io.micronaut.* reactor.* com.fasterxml.* com.ctc.* org.codehaus.stax2.* javax.xml.stream.*)
 /usr/lib/jvm/java-21-openjdk/bin/jar --create --no-compress --no-manifest --file /opt/nextflow/nextflow.jar -C /tmp/nfjar .
 cd / && rm -rf /tmp/nfjar
 # the warm-JVM server, against the Nextflow jar it runs with
@@ -168,6 +188,9 @@ cd /opt/demo && (setsid funnel server run --config /opt/demo/funnel.yaml > /var/
 for i in $(seq 1 60); do wget -q -O - http://localhost:8000/v1/tasks 2>/dev/null && break; sleep 1; done
 rm -f /tmp/nfwarm.log
 sync && echo 3 > /proc/sys/vm/drop_caches
+# The snapshot holds each 64 KiB block with a page in use, so gather the pages
+# in use together: about 38 MiB less of it.
+echo 1 > /proc/sys/vm/compact_memory
 free -m | sed -n 2p`);
 
 await host.unmount(); // the page has no host folder

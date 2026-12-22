@@ -20,10 +20,91 @@ function progress(fraction) {
 
 const mib = (n) => (n / 2 ** 20).toFixed(0);
 
+// Builds the snapshot that createKernel restores from its parts, in any order,
+// as decodeSnapshot would from the whole file. The whole file is as big as the
+// machine's memory, so not holding it saves the page about 500 MiB.
+//
+// The file is a header, then records: a block's number (4 bytes), and its
+// 64 KiB of the machine's memory. unkernel doesn't document that, and
+// package.json pins its version: check this when upgrading it.
+const BLOCK = 65536;
+const RECORD = 4 + BLOCK;
+
+function snapshotReader(totalBytes) {
+  let snapshot; // with the memory still empty, once the first part is here
+  let used; // which blocks are in the snapshot: unkernel skips the others
+  let start; // where the records start
+  const early = []; // parts that came before the first
+  const split = new Map(); // records that span two parts, by index
+
+  function readHeader(data) {
+    const view = new DataView(data.buffer, data.byteOffset);
+    const at = 12 + view.getUint32(8, true);
+    const header = JSON.parse(new TextDecoder().decode(data.subarray(12, at)));
+    start = at + header.inputBytes;
+    if (start + header.chunks * RECORD !== totalBytes) throw new Error("the snapshot is not in the expected format");
+    // unkernel reads the header, as that of a snapshot with no blocks
+    const json = new TextEncoder().encode(JSON.stringify({ ...header, chunks: 0 }));
+    const empty = new Uint8Array(12 + json.length + header.inputBytes);
+    empty.set(data.subarray(0, 8));
+    new DataView(empty.buffer).setUint32(8, json.length, true);
+    empty.set(json, 12);
+    empty.set(data.subarray(at, start), 12 + json.length);
+    snapshot = decodeSnapshot(empty);
+    // a new view of the memory: unkernel has the one it made down as empty
+    const { buffer, byteOffset, length } = snapshot.memory;
+    snapshot.memory = new Uint8Array(buffer, byteOffset, length);
+    used = new Uint8Array(length / BLOCK);
+  }
+
+  function addRecord(record) {
+    const block = new DataView(record.buffer, record.byteOffset).getUint32(0, true);
+    snapshot.memory.set(record.subarray(4), block * BLOCK);
+    used[block] = 1;
+  }
+
+  function addRecords(data, offset) {
+    for (let at = Math.max(0, start - offset); at < data.length;) {
+      const position = offset + at - start;
+      const index = Math.floor(position / RECORD);
+      const from = position % RECORD;
+      const piece = data.subarray(at, at + RECORD - from);
+      at += piece.length;
+      if (piece.length === RECORD) {
+        addRecord(piece);
+        continue;
+      }
+      const record = split.get(index) ?? { bytes: new Uint8Array(RECORD), got: 0 };
+      record.bytes.set(piece, from);
+      record.got += piece.length;
+      if (record.got < RECORD) split.set(index, record);
+      else {
+        addRecord(record.bytes);
+        split.delete(index);
+      }
+    }
+  }
+
+  return {
+    add(data, offset) {
+      if (offset === 0) {
+        readHeader(data);
+        for (const part of early.splice(0)) addRecords(...part);
+      }
+      if (snapshot) addRecords(data, offset);
+      else early.push([data, offset]);
+    },
+    finish() {
+      if (!snapshot || split.size) throw new Error("the snapshot is incomplete");
+      return { ...snapshot, usedChunks: used };
+    },
+  };
+}
+
 // Download the snapshot's parts, a few at a time, and decompress each one in a
-// worker as soon as it arrives. Returns the snapshot, uncompressed.
+// worker as soon as it arrives. Returns the snapshot, for createKernel.
 async function download(parts, label, { snapshotBytes, compressedBytes }) {
-  const out = new Uint8Array(snapshotBytes);
+  const snapshot = snapshotReader(snapshotBytes);
   const workers = Array.from({ length: Math.min(4, navigator.hardwareConcurrency || 1) },
     () => new Worker(new URL("unzstd.js", import.meta.url), { type: "module" }));
   let got = 0;
@@ -58,7 +139,7 @@ async function download(parts, label, { snapshotBytes, compressedBytes }) {
       worker.onmessage = ({ data }) => (data.error ? reject(new Error(`${part.file}: ${data.error}`)) : resolve(data.out));
       worker.onerror = (e) => reject(new Error(`${part.file}: ${e.message}`));
       worker.postMessage({ bytes, size: part.bytes }, [bytes.buffer]);
-    })).then((data) => out.set(data, part.offset));
+    })).then((data) => snapshot.add(data, part.offset));
     return queues[i];
   };
   // Four parts download at once; each is decompressed while the next ones download.
@@ -75,7 +156,7 @@ async function download(parts, label, { snapshotBytes, compressedBytes }) {
   } finally {
     workers.forEach((w) => w.terminate());
   }
-  return out;
+  return snapshot.finish();
 }
 
 // The machine was saved with a network device, so a restore needs one. This
@@ -474,7 +555,7 @@ async function main() {
   }
 
   const t0 = performance.now();
-  const bytes = await download(info.snapshotParts, "Downloading the machine", info);
+  const snapshot = await download(info.snapshotParts, "Downloading the machine", info);
   status("Starting the machine…");
   progress(null);
   const vm = await createKernel({
@@ -487,7 +568,7 @@ async function main() {
     },
     memoryMiB: info.memoryMiB,
     cpus: info.cpus,
-    restore: decodeSnapshot(bytes),
+    restore: snapshot,
     net: offline,
     // Several CPUs run in Web Workers, which needs a cross-origin isolated
     // page. Without isolation (one CPU), the kernel runs on this thread.
