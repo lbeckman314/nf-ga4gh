@@ -43,6 +43,7 @@ display and nf-ga4gh's logging, which can also happen on ordinary machines.
 | `hello.nf`, `tes.config` | The demo workflow, and the TES and DRS settings in the machine's Nextflow config |
 | `drs.nf`, `drs/` | The DRS workflow; `drs-lite`, the demo's DRS server (Go, standard library only; see [`drs/README.md`](drs/README.md) to run it on its own); and its first object, `drs/inputs/sequences.fa` |
 | `nextflow-slim` | Starts Nextflow straight from its jar (see below) |
+| `nextflow-java-args` | The `--add-opens` flags that Nextflow's own launcher gives Java |
 | `nfwarm/` | The warm Nextflow JVM kept in the snapshot: `Server.java`, the script that starts it, and the client that `nextflow run` uses |
 | `nocontainer` | A stand-in for `docker` that Funnel uses to run each task |
 | `funnel/funnel.yaml` | Funnel's config for the demo |
@@ -124,8 +125,7 @@ Funnel's dashboard expects to be at the root of its site. Where the page is
 under a path, such as `/nf-ga4gh/` on GitHub Pages, the dashboard opens at
 `/nf-ga4gh/tasks`, and the worker adds a short script to it that hides the
 `/nf-ga4gh` from the dashboard's router (`underBase` in `web/sw.js`).
-Reloading, Back and Forward work there, but a task's link opened in a new tab
-(a middle click, say) leaves out the path and doesn't.
+Reloading, Back and Forward, and links opened in a new tab work there too.
 
 `build.mjs`, `run.mjs` and `site.mjs` take `--out DIR`, so variants can sit
 side by side, for example `node build.mjs --cpus 1 --out out-1cpu`.
