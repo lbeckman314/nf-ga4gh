@@ -65,11 +65,14 @@ class Figure:
                 x, y = corner(v, it["box"] if it["kind"] == "g" else it["k"])
                 dx, dy = it.get("d", (0, 0))
                 it["v"][v] = [round(x + dx, 1), round(y + dy, 1), *near[2:-1], 0]
-        # boxes, then what is in them and the wires, then the numbered steps:
-        # the dot goes under those
+        # the wires, then the boxes, what is in them, and the numbered steps.
+        # What moves along a wire goes over it and under the boxes. The page
+        # lights each step's parts: they carry its number, or their box's name
         for it in self.items.values():
-            it["step"] = it["kind"] == "g" and it["box"] in ("s1", "s2", "s3", "s4", "s5", "s6")
-        rank = lambda it: 0 if it["kind"] == "rect" else 2 if it["step"] else 1
+            key = it["box"] if it["kind"] == "g" else it["k"]
+            it["step"] = int(key[1]) if key[1:].isdigit() else 0
+            it["in"] = "" if it["step"] or it["kind"] == "wire" else key.removesuffix("-screen")
+        rank = lambda it: 0 if it["kind"] == "wire" else 1 if it["kind"] == "rect" else 3 if it["step"] else 2
         order = sorted(self.items.values(), key=rank)
         for it in order:
             it.pop("box", None), it.pop("d", None)
@@ -310,7 +313,7 @@ def static(fig):
     """The overview, as an image."""
     out, dot = list(fig.static), fig.dots["overview"]
     for it in fig.items.values():
-        if it["step"] and dot:
+        if it["kind"] != "wire" and dot:
             out.append(dot)
             dot = ""
         *n, on = it["v"]["overview"]
@@ -372,10 +375,16 @@ head = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="
   </defs>
 '''
 
+# the page lights the step under way, arrowhead included
+markers = "".join(f'''  <marker id="arrow-{color}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.6" markerHeight="4.6" orient="auto-start-reverse">
+      <path class="head {color}" d="M1,1 L9,5 L1,9"/>
+    </marker>
+  ''' for color in ["green", "blue", "amber"])
+
 here = Path(__file__).resolve().parent
 (here / "architecture.svg").write_text(head + static(wide) + "\n</svg>\n")
 (here / "web/diagram.json").write_text(json.dumps({
-    "inner": head[head.index("<title"):],  # the title, styles and markers
+    "inner": head[head.index("<title"):].replace("</defs>", markers + "</defs>"),  # the title, styles and markers
     **{name: {"size": [f.W, f.H], "static": "".join(f.static), "items": [{k: x for k, x in it.items() if k != "k"} for it in f.items.values()],
-              "areas": list(f.areas.values()), "dots": f.dots} for name, f in [("wide", wide), ("narrow", narrow)]},
+              "areas": list(f.areas.values())} for name, f in [("wide", wide), ("narrow", narrow)]},
 }, ensure_ascii=False, separators=(",", ":")) + "\n")

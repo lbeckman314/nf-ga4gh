@@ -582,7 +582,7 @@ function setUpAbout() {
     const box = $("diagram");
     if (!$("how").open || box.childElementCount) return;
     try {
-      await showDiagram(box, $("diagram-back"));
+      await showDiagram(box, $("diagram-player"), $("diagram-back"));
     } catch {
       box.textContent = "The diagram could not be loaded.";
     }

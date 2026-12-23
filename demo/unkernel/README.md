@@ -83,7 +83,8 @@ downloads, the terminal is greyed out under the progress. Then:
   buttons, **Run hello.nf** and **Run drs.nf**, which close it and run their
   command, at once or as soon as the machine has started. **More to try**
   (the APIs by hand, `vi`, `tmux`) and **How it works** (with
-  the diagram above, in which selecting a part expands it: `web/diagram.js`)
+  the diagram above, in which selecting a part expands it: `web/diagram.js`;
+  and a tour of the run on it, step by step, with a timeline: `web/tour.js`)
   are folded away. Esc or a click outside it closes it.
 - Commands from the buttons and the guide are typed only at the shell's
   prompt: one clicked while another runs waits for it to finish.
