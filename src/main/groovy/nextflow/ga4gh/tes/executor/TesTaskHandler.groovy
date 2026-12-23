@@ -18,6 +18,7 @@ package nextflow.ga4gh.tes.executor
 
 import nextflow.ga4gh.tes.client.model.TesFileType
 import nextflow.ga4gh.tes.util.AzureBlobUrlNormalizer
+import nextflow.ga4gh.tes.util.GlobPattern
 import nextflow.processor.TaskBean
 
 import static nextflow.processor.TaskStatus.COMPLETED
@@ -217,8 +218,39 @@ class TesTaskHandler extends TaskHandler {
 
     protected TesBashBuilder newTesBashBuilder(TaskRun task, String remoteBinDir) {
         final builder = new TesBashBuilder(task, remoteBinDir)
-        builder.headerScript = "NXF_CHDIR=${Escape.path(WORK_DIR)}"
+        builder.headerScript = getHeaderScript()
         return builder
+    }
+
+    private String getHeaderScript() {
+        String result = "NXF_CHDIR=${Escape.path(WORK_DIR)}"
+        // the env file is only written when the task script succeeds, and the
+        // trace file only when the wrapper gets to launch it: create them upfront
+        // because TES servers may reject tasks with missing outputs, which would
+        // hide the exit status of the script. Nextflow reads an empty trace file
+        // as a record without metrics (TraceRecord.parseTraceFile)
+        if( hasEnvFile() )
+            result += "\ntouch ${Escape.path("${WORK_DIR}/${TaskRun.CMD_ENV}")}"
+        if( hasTraceFile() )
+            result += "\ntouch ${Escape.path("${WORK_DIR}/${TaskRun.CMD_TRACE}")}"
+        return result
+    }
+
+    /**
+     * @return {@code true} if the task has `env` or `eval` outputs, which Nextflow
+     *      reads from the `.command.env` file
+     */
+    private boolean hasEnvFile() {
+        return task.getOutputEnvNames() || task.getOutputEvals()
+    }
+
+    /**
+     * @return {@code true} if the task wrapper collects the task metrics, which
+     *      Nextflow reads from the `.command.trace` file. The wrapper only creates
+     *      this file when it launches the task script
+     */
+    private boolean hasTraceFile() {
+        return task.processor?.session?.statsEnabled
     }
 
     protected TesTask newTesTask() {
@@ -252,6 +284,10 @@ class TesTaskHandler extends TaskHandler {
         body.addOutputsItem(outItem(errorFile.name, 'FILE'))
         body.addOutputsItem(outItem(logFile.name, 'FILE'))
         body.addOutputsItem(outItem(exitFile.name, 'FILE'))
+        if( hasEnvFile() )
+            body.addOutputsItem(outItem(TaskRun.CMD_ENV, 'FILE'))
+        if( hasTraceFile() )
+            body.addOutputsItem(outItem(traceFile.name, 'FILE'))
 
         // set requested resources
         body.setResources(getResources(task.config))
@@ -261,7 +297,7 @@ class TesTaskHandler extends TaskHandler {
                 ? 'DIRECTORY'
                 : 'FILE'
             for( final pattern : param.getFilePatterns(task.context, task.workDir) )
-                body.addOutputsItem(outItem(pattern, type))
+                addOutputItems(body, pattern, type, param.glob)
         }
 
         body.setName(task.getName())
@@ -350,9 +386,24 @@ class TesTaskHandler extends TaskHandler {
         return result
     }
 
-    private TesOutput outItem( String fileName, String type = null ) {
+    /**
+     * Declare the TES outputs for a process output path: one for each
+     * alternative if it is a glob with brace groups, otherwise a single one
+     */
+    private void addOutputItems(TesTask body, String pattern, String type, boolean glob) {
+        if( !glob ) {
+            body.addOutputsItem(outItem(pattern, type))
+            return
+        }
+        if( pattern.contains('**') )
+            log.warn1("[TES] Output glob `$pattern` of process `${task.lazyName()}` uses `**`, which TES doesn't support -- files in subdirectories may be missing")
+        for( final entry : GlobPattern.toPosix(pattern).entrySet() )
+            body.addOutputsItem(outItem(entry.key, type, entry.value))
+    }
+
+    private TesOutput outItem( String fileName, String type = null, boolean wildcard = false ) {
         final result = new TesOutput()
-        if( fileName.contains('*') || fileName.contains('?') ) {
+        if( wildcard || fileName.contains('*') || fileName.contains('?') ) {
             result.path = "$WORK_DIR/$fileName"
             result.pathPrefix = WORK_DIR
             result.url = task.workDir.toUriString()
