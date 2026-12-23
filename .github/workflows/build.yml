@@ -136,6 +136,10 @@ jobs:
           EOF
 
       - name: Run nf-canary
+        env:
+          # Nextflow pulls the pipeline through GitHub's API, which limits
+          # requests without a token by address, and runners share those
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           export NXF_ANSI_LOG=false
           nextflow run seqeralabs/nf-canary
