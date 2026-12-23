@@ -24,7 +24,6 @@ if (["demo.json", "demo.snap.zst", "root.erofs"].some((file) => !existsSync(join
 await rm(site, { recursive: true, force: true });
 await mkdir(join(site, "xterm"), { recursive: true });
 await cp(join(here, "web"), site, { recursive: true });
-await cp(join(here, "architecture.svg"), join(site, "architecture.svg")); // for the About dialog
 await cp(join(mods, "unkernel/dist"), join(site, "unkernel"), { recursive: true });
 await patchUnkernel();
 await cp(join(mods, "@xterm/xterm/lib/xterm.mjs"), join(site, "xterm/xterm.mjs"));

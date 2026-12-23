@@ -224,10 +224,9 @@ dialog summary:hover { color: var(--link); }
 dialog details[open] > summary { margin-bottom: .4rem; }
 dialog details p { margin: .4rem 0; }
 .diagram { margin: .6rem 0 0; }
-.diagram figcaption { margin-top: .2rem; display: flex; flex-wrap: wrap; gap: .2rem 1rem; justify-content: space-between; }
-.diagram-box { position: relative; }
-/* in the frame's corner, beside the note at its foot */
-#diagram-back { position: absolute; right: 3.2%; bottom: 3.6%; padding: .25rem; border-color: transparent; background: transparent; color: var(--muted); }
+/* as tall with the button as without it */
+.diagram figcaption { margin-top: .2rem; min-height: 2rem; display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
+#diagram-back { position: relative; padding: .25rem; border-color: transparent; background: transparent; color: var(--muted); }
 #diagram-back::after { content: ""; position: absolute; inset: -.45rem; } /* a larger target for thumbs */
 #diagram-back:hover { background: var(--line); color: inherit; }
 #diagram-back[hidden] { display: none; }
