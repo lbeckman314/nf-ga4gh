@@ -225,7 +225,11 @@ dialog details[open] > summary { margin-bottom: .4rem; }
 dialog details p { margin: .4rem 0; }
 .diagram { margin: .6rem 0 0; }
 .diagram figcaption { margin-top: .2rem; display: flex; flex-wrap: wrap; gap: .2rem 1rem; justify-content: space-between; }
-#diagram-back { padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-decoration: underline; cursor: pointer; }
+.diagram-box { position: relative; }
+/* in the frame's corner, beside the note at its foot */
+#diagram-back { position: absolute; right: 3.2%; bottom: 3.6%; padding: .25rem; border-color: transparent; background: transparent; color: var(--muted); }
+#diagram-back::after { content: ""; position: absolute; inset: -.45rem; } /* a larger target for thumbs */
+#diagram-back:hover { background: var(--line); color: inherit; }
 #diagram-back[hidden] { display: none; }
 #diagram .hit { fill: transparent; stroke: transparent; stroke-width: 2; cursor: pointer; outline: none; }
 #diagram .hit:focus-visible { stroke: var(--blue); }
