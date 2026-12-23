@@ -224,7 +224,12 @@ dialog summary:hover { color: var(--link); }
 dialog details[open] > summary { margin-bottom: .4rem; }
 dialog details p { margin: .4rem 0; }
 .diagram { margin: .6rem 0 0; }
-.diagram figcaption { margin-top: .2rem; text-align: right; }
+.diagram figcaption { margin-top: .2rem; display: flex; flex-wrap: wrap; gap: .2rem 1rem; justify-content: space-between; }
+#diagram-back { padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-decoration: underline; cursor: pointer; }
+#diagram-back[hidden] { display: none; }
+#diagram .hit { fill: transparent; stroke: transparent; stroke-width: 2; cursor: pointer; outline: none; }
+#diagram .hit:focus-visible { stroke: var(--blue); }
+@media (hover: hover) { #diagram .hit:hover { stroke: var(--dot); } }
 #diagram svg { display: block; width: 100%; height: auto; }
 /* the diagram's own colours follow the system; make them follow the page */
 #diagram svg { --card: #ffffff; --stroke: #e2e8f0; --text: #0f172a; --muted: #64748b; --pill: #f8fafc; --pillstroke: #e2e8f0; --line: #94a3b8; --mod1: #ecfdf5; --mod2: #f0fdfa; --modstroke: #a7f3d0; --green: #16a34a; --amber: #d97706; --blue: #2563eb; --dot: #0d9488; --shadow: 0.07; }
